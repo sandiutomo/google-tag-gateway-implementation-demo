@@ -1,6 +1,18 @@
 {
   "name": "gtg-demo",
+  "main": "worker.js",{
+  "name": "gtg-demo",
   "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "keep_vars": true,
+  "observability": {
+    "logs": {
+      "enabled": false,
+      "invocation_logs": true
+    }
+  }
+}
   "compatibility_date": "2026-12-01",
   "keep_vars": true
 }
+
