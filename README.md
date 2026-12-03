@@ -35,3 +35,6 @@ A small Cloudflare Worker that serves a diagnostic page for checking whether [Go
 worker.js        The Worker: routes, GTG proxy, debug endpoint, and the diagnostic page
 wrangler.jsonc   Worker name, entry point, compatibility date, keep_vars
 ```
+
+[![Sandi Utomo](https://img.shields.io/badge/Made%20by-Sandi%20Utomo%20😎-5A6AE8?style=flat-square&logo=github&logoColor=white)](https://github.com/sandiutomo)
+[![Sandi Utomo](https://img.shields.io/badge/LinkedIn-Sandi%20Utomo-0A66C2?style=flat-square&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/sandiutomo/)
