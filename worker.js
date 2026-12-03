@@ -1,28 +1,33 @@
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-
     // ============================================================
     // CONFIGURATION
     // ============================================================
-
-    const GTM_CONTAINER_ID = "GTM-NNW92MMJ";
+    const GTM_CONTAINER_ID = env.GTM_CONTAINER_ID;
 
     // Google Tag Gateway measurement path
     const GTG_PATH = "/gtgdemo/";
 
+    // ============================================================
+    // DEBUG ENDPOINT (NEW)
+    //
+    // Returns raw diagnostic JSON: current configuration and an
+    // independent check of Google Tag Gateway's service health.
+    // This is additive -- it does not change the GTG proxy route
+    // or the main website route below.
+    // ============================================================
+    if (url.pathname === "/_gtg_debug") {
+      return handleDebug(request, GTM_CONTAINER_ID, GTG_PATH);
+    }
 
     // ============================================================
     // GOOGLE TAG GATEWAY REQUEST
-    //
     // Successful GTG implementation:
-    //
     // /gtgdemo/?id=GTM-NNW92MMJ
-    //
     // The Worker receives the request first and forwards it to
     // Google's first-party tagging infrastructure.
     // ============================================================
-
     if (
       url.pathname === GTG_PATH ||
       url.pathname.startsWith(GTG_PATH)
@@ -30,15 +35,14 @@ export default {
       return handleGTGRequest(
         request,
         url,
-        GTM_CONTAINER_ID
+        GTM_CONTAINER_ID,
+        GTG_PATH
       );
     }
-
 
     // ============================================================
     // MAIN WEBSITE
     // ============================================================
-
     if (url.pathname === "/") {
       return new Response(
         buildHTML({
@@ -56,11 +60,9 @@ export default {
       );
     }
 
-
     // ============================================================
     // 404
     // ============================================================
-
     return new Response(
       "Not Found",
       {
@@ -73,26 +75,23 @@ export default {
   }
 };
 
-
 // ============================================================
 // GOOGLE TAG GATEWAY HANDLER
 // ============================================================
-
 async function handleGTGRequest(
   request,
   url,
-  gtmContainerId
+  gtmContainerId,
+  GTG_PATH
 ) {
 
   // ============================================================
   // GOOGLE GATEWAY ORIGIN
   // ============================================================
-
   const gatewayOrigin =
     "https://" +
     gtmContainerId.toLowerCase() +
     ".fps.goog";
-
 
   // ============================================================
   // REMOVE /gtgdemo FROM PATH
@@ -103,10 +102,8 @@ async function handleGTGRequest(
   //
   // /
   // ============================================================
-
   const gatewayPath =
     url.pathname.replace(/^\/gtgdemo/, "") || "/";
-
 
   const gatewayUrl =
     new URL(
@@ -114,56 +111,53 @@ async function handleGTGRequest(
       gatewayPath
     );
 
-
   // Preserve query parameters
 
   gatewayUrl.search =
     url.search;
 
+  // ============================================================
+  // DIAGNOSTIC PROBE MODE (NEW)
+  //
+  // Purely additive: only triggers when the page's own diagnostic
+  // script appends &_gtg_probe=1. Real GTM/browser traffic never
+  // sets this param, so normal request handling below is untouched.
+  // The probe param itself is stripped before forwarding upstream.
+  // ============================================================
+  const isProbe =
+    gatewayUrl.searchParams.get("_gtg_probe") === "1";
+
+  gatewayUrl.searchParams.delete("_gtg_probe");
 
   // ============================================================
   // COPY REQUEST HEADERS
   // ============================================================
-
   const headers =
     new Headers(request.headers);
-
 
   headers.set(
     "Host",
     gtmContainerId.toLowerCase() +
     ".fps.goog"
   );
-
-
   // ============================================================
   // CLOUDFLARE GEO INFORMATION
   // ============================================================
-
   const cf =
     request.cf || {};
 
-
   if (cf.country) {
-
     headers.set(
       "X-Forwarded-Country",
       cf.country
     );
-
   }
-
-
   if (cf.regionCode) {
-
     headers.set(
       "X-Forwarded-Region",
       cf.regionCode
     );
-
   }
-
-
   if (
     cf.latitude !== undefined &&
     cf.longitude !== undefined
@@ -175,15 +169,12 @@ async function handleGTGRequest(
       "," +
       cf.longitude;
 
-
     if (cf.city) {
 
       geo +=
         ";city=" +
         cf.city;
-
     }
-
 
     headers.set(
       "X-Forwarded-Geolocation",
@@ -192,21 +183,16 @@ async function handleGTGRequest(
 
   }
 
-
   // ============================================================
   // FORWARD REQUEST TO GOOGLE
   // ============================================================
-
   try {
-
     const gatewayResponse =
       await fetch(
         gatewayUrl.toString(),
         {
           method: request.method,
-
           headers: headers,
-
           body:
             request.method === "GET" ||
             request.method === "HEAD"
@@ -214,62 +200,114 @@ async function handleGTGRequest(
               : request.body
         }
       );
-
-
+/*
+    // ==========================================================
+    // DEDICATED PROBE RESPONSE (NEW)
+    //
+    // Only returned when _gtg_probe=1 was set. Wraps the upstream
+    // status in JSON so the diagnostic page can read it reliably,
+    // instead of relying on browser visibility of proxied headers.
+    // ==========================================================
+    if (isProbe) {
+      return new Response(
+        JSON.stringify(
+          {
+            probe: true,
+            workerHandled: true,
+            firstPartyPath: url.pathname,
+            expectedFirstPartyPath: GTG_PATH,
+            pathMatch:
+              url.pathname === GTG_PATH ||
+              url.pathname.startsWith(GTG_PATH),
+            upstreamRequested: true,
+            upstream: gatewayUrl.toString(),
+            upstreamStatus: gatewayResponse.status,
+            upstreamOk: gatewayResponse.ok
+          },
+          null,
+          2
+        ),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json;charset=UTF-8",
+            "cache-control": "no-store"
+          }
+        }
+      );
+    }
+*/
     // ==========================================================
     // COPY RESPONSE HEADERS
     // ==========================================================
-
     const responseHeaders =
       new Headers(
         gatewayResponse.headers
       );
 
-
     // ==========================================================
     // DIAGNOSTIC HEADERS
     // ==========================================================
-
     responseHeaders.set(
       "X-GTG-Detected",
       "true"
     );
-
-
     responseHeaders.set(
       "X-GTG-Container",
       gtmContainerId
     );
-
-
     responseHeaders.set(
       "X-GTG-First-Party-Path",
       GTG_PATH
     );
-
-
     responseHeaders.set(
       "Cache-Control",
       "no-store"
     );
-
 
     return new Response(
       gatewayResponse.body,
       {
         status:
           gatewayResponse.status,
-
         statusText:
           gatewayResponse.statusText,
-
         headers:
           responseHeaders
       }
     );
-
-
   } catch (error) {
+    if (isProbe) {
+
+      return new Response(
+        JSON.stringify(
+          {
+            probe: true,
+            workerHandled: true,
+            firstPartyPath: url.pathname,
+            expectedFirstPartyPath: GTG_PATH,
+            pathMatch:
+              url.pathname === GTG_PATH ||
+              url.pathname.startsWith(GTG_PATH),
+            upstreamRequested: true,
+            upstream: gatewayUrl.toString(),
+            upstreamStatus: null,
+            upstreamOk: false,
+            error: error?.message || String(error)
+          },
+          null,
+          2
+        ),
+        {
+          status: 502,
+          headers: {
+            "content-type": "application/json;charset=UTF-8",
+            "cache-control": "no-store"
+          }
+        }
+      );
+
+    }
 
     return new Response(
       "Google Tag Gateway request failed.",
@@ -295,6 +333,104 @@ async function handleGTGRequest(
   }
 }
 
+// ============================================================
+// DEBUG ENDPOINT (NEW)
+//
+// Returns configuration plus an independent Google Tag Gateway
+// service-health check. Separate from the GTG proxy route above.
+// ============================================================
+
+async function handleDebug(request, gtmContainerId, GTG_PATH) {
+
+  const url = new URL(request.url);
+
+  const gatewayOrigin =
+    "https://" +
+    gtmContainerId.toLowerCase() +
+    ".fps.goog";
+
+  const gatewayValidation =
+    await validateGateway(gatewayOrigin, GTG_PATH);
+
+  const diagnostic = {
+    timestamp: new Date().toISOString(),
+    request: {
+      method: request.method,
+      url: request.url,
+      cfRay: request.headers.get("CF-Ray") || null
+    },
+    configuration: {
+      GTM_CONTAINER_ID: gtmContainerId,
+      GTG_PATH,
+      GTG_ORIGIN: gatewayOrigin,
+      actualGTMEndpoint: url.origin + GTG_PATH + "?id=" + gtmContainerId
+    },
+    gatewayValidation
+  };
+
+  return new Response(JSON.stringify(diagnostic, null, 2), {
+    status: 200,
+    headers: {
+      "content-type": "application/json;charset=UTF-8",
+      "cache-control": "no-store"
+    }
+  });
+}
+
+// ============================================================
+// GOOGLE TAG GATEWAY SERVICE HEALTH (NEW)
+//
+// Independent check of Google's Gateway service itself. This does
+// NOT prove the website has GTG implemented -- it only confirms
+// Google's endpoint is responding.
+// ============================================================
+async function validateGateway(gatewayOrigin, GTG_PATH) {
+
+  const healthPath =
+    GTG_PATH.replace(/\/$/, "") + "/healthy";
+
+  const routingUrl =
+    gatewayOrigin + healthPath;
+
+  const result = {
+    service: "Google Tag Gateway",
+    importantNote:
+      "This checks Google's Gateway service itself. It does not prove that this website has GTG implemented.",
+    routingHealth: {
+      endpoint: healthPath,
+      url: routingUrl,
+      status: null,
+      ok: false,
+      response: null
+    },
+    healthy: false
+  };
+
+  try {
+
+    const response = await fetch(routingUrl, {
+      method: "GET",
+      cache: "no-store"
+    });
+
+    const text = await response.text();
+
+    result.routingHealth.status = response.status;
+    result.routingHealth.ok =
+      response.ok && text.trim().toLowerCase() === "ok";
+    result.routingHealth.response = text.trim();
+
+  } catch (error) {
+
+    result.routingHealth.response =
+      error?.message || String(error);
+
+  }
+
+  result.healthy = result.routingHealth.ok;
+
+  return result;
+}
 
 // ============================================================
 // BUILD WEBSITE
@@ -315,67 +451,19 @@ function buildHTML({
 
   <meta charset="UTF-8">
 
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0"
-  >
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-
-  <!-- ========================================================
-       GOOGLE TAG MANAGER
-       
-       The browser loads GTM directly from Google.
-       This represents the failed GTG implementation.
-       ======================================================== -->
-
-  <script>
-
-    (function(w,d,s,l,i){
-
-      w[l]=w[l]||[];
-
-      w[l].push({
-        'gtm.start': new Date().getTime(),
-        event:'gtm.js'
-      });
-
-      var f =
-        d.getElementsByTagName(s)[0];
-
-      var j =
-        d.createElement(s);
-
-      var dl =
-        l != 'dataLayer'
-          ? '&l=' + l
-          : '';
-
-      j.async = true;
-
-      j.src =
-        'https://www.googletagmanager.com/gtm.js?id='
-        + i
-        + dl;
-
-      f.parentNode.insertBefore(j,f);
-
-    })(
-      window,
-      document,
-      'script',
-      'dataLayer',
-      '${gtmContainerId}'
-    );
-
-  </script>
-
+  <!-- Google Tag Manager -->
+  <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+  new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+  j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+  'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+  })(window,document,'script','dataLayer','GTM-NNW92MMJ');</script>
   <!-- End Google Tag Manager -->
 
-
   <title>
-    Google Tag Gateway Demo
+    In UI - Google Tag Gateway Implementation Demo
   </title>
-
 
   <style>
 
@@ -657,16 +745,130 @@ function buildHTML({
 
     }
 
-
     code {
+      background: #f1f3f4;
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-family: monospace;
+    }
+
+    /* ============================================================
+       NEW: extra sections for request flow, raw diagnostics,
+       and GTG service health. Styled to match the existing card.
+       ============================================================ */
+
+    .section {
+      margin-top: 32px;
+      padding-top: 24px;
+      border-top: 1px solid #dadce0;
+    }
+    .section-heading {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      color: #5f6368;
+      margin-bottom: 16px;
+
+    }
+
+
+    .flow {
+
+      display: flex;
+
+      flex-wrap: wrap;
+
+      align-items: center;
+
+      gap: 8px;
+
+      font-family: monospace;
+
+      font-size: 13px;
+
+    }
+
+
+    .flow-step {
 
       background: #f1f3f4;
 
-      padding: 2px 5px;
+      border: 1px solid #dadce0;
 
-      border-radius: 4px;
+      border-radius: 8px;
 
-      font-family: monospace;
+      padding: 8px 12px;
+
+    }
+
+
+    .flow-arrow {
+
+      color: #80868b;
+
+    }
+
+
+    pre.raw {
+
+      background: #202124;
+
+      color: #e8eaed;
+
+      padding: 16px;
+
+      border-radius: 10px;
+
+      overflow: auto;
+
+      max-height: 360px;
+
+      font-size: 12px;
+
+      line-height: 1.6;
+
+    }
+
+
+    .health-pill {
+
+      display: inline-block;
+
+      padding: 4px 10px;
+
+      border-radius: 999px;
+
+      font-size: 12px;
+
+      font-weight: 700;
+
+    }
+
+
+    .health-pill.pass {
+
+      background: #e6f4ea;
+
+      color: #137333;
+
+    }
+
+
+    .health-pill.fail {
+
+      background: #fce8e6;
+
+      color: #c5221f;
+
+    }
+
+
+    .health-pill.pending {
+
+      background: #f1f3f4;
+
+      color: #5f6368;
 
     }
 
@@ -709,21 +911,10 @@ function buildHTML({
 
 <body>
 
-
-  <!-- ========================================================
-       GOOGLE TAG MANAGER NOSCRIPT
-       ======================================================== -->
-
-  <noscript>
-
-    <iframe
-      src="https://www.googletagmanager.com/ns.html?id=${gtmContainerId}"
-      height="0"
-      width="0"
-      style="display:none;visibility:hidden">
-    </iframe>
-
-  </noscript>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-NNW92MMJ"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
 
 
   <!-- ========================================================
@@ -883,8 +1074,41 @@ function buildHTML({
       </div>
 
 
-      <div class="footer">
-        Google Tag Gateway · Cloudflare Workers
+      <!-- ======================================================
+           NEW: GTG SERVICE HEALTH
+           ====================================================== -->
+
+      <div class="section">
+
+        <div class="section-heading">
+          Google Gateway Service Health
+        </div>
+
+        <p class="description" style="margin-bottom:12px;font-size:14px;">
+          Independent check of Google's Gateway service. This does
+          <strong>not</strong> confirm this website is using it --
+          only that Google's endpoint is responding.
+        </p>
+
+        <span id="healthPill" class="health-pill pending">
+          CHECKING...
+        </span>
+
+      </div>
+
+
+      <!-- ======================================================
+           NEW: RAW DIAGNOSTIC RESPONSE
+           ====================================================== -->
+
+      <div class="section">
+
+        <div class="section-heading">
+          Raw Diagnostic Response
+        </div>
+
+        <pre id="rawDiagnostic" class="raw">Loading...</pre>
+
       </div>
 
 
@@ -1019,7 +1243,6 @@ function buildHTML({
       };
 
     }
-
 
     // ==========================================================
     // UPDATE STATUS
@@ -1289,6 +1512,97 @@ function buildHTML({
       updateStatus,
       5000
     );
+
+
+    // ==========================================================
+    // NEW: RAW DIAGNOSTIC + HEALTH CHECK
+    //
+    // Runs independently of updateStatus() above. Fetches
+    // /_gtg_debug (config + Google service health) and a probe
+    // request through the GTG path itself (worker-confirmed
+    // status), then renders both into the new sections.
+    // ==========================================================
+
+    async function loadDiagnostics() {
+
+      const rawEl =
+        document.getElementById("rawDiagnostic");
+
+      const healthPill =
+        document.getElementById("healthPill");
+
+      try {
+
+        const debugResponse =
+          await fetch("/_gtg_debug?t=" + Date.now(), { cache: "no-store" });
+
+        const debugData =
+          await debugResponse.json();
+
+
+        const probeUrl =
+          "${gtgPath}?id=" +
+          encodeURIComponent("${gtmContainerId}") +
+          "&_gtg_probe=1&t=" +
+          Date.now();
+
+        const probeResponse =
+          await fetch(probeUrl, { cache: "no-store" });
+
+        let probeData;
+
+        const contentType =
+          probeResponse.headers.get("content-type") || "";
+
+        if (contentType.includes("application/json")) {
+
+          probeData = await probeResponse.json();
+
+        } else {
+
+          probeData = {
+            workerHandled: false,
+            error: "Probe did not return JSON (content-type: " + contentType + ")"
+          };
+
+        }
+
+
+        // Health pill
+
+        const healthy =
+          debugData.gatewayValidation &&
+          debugData.gatewayValidation.healthy;
+
+        healthPill.textContent =
+          healthy ? "GOOGLE GATEWAY SERVICE HEALTHY" : "HEALTH CHECK FAILED";
+
+        healthPill.className =
+          "health-pill " + (healthy ? "pass" : "fail");
+
+
+        // Raw diagnostic
+
+        rawEl.textContent =
+          JSON.stringify(
+            { workerDiagnostic: debugData, probe: probeData },
+            null,
+            2
+          );
+
+      } catch (error) {
+
+        healthPill.textContent = "HEALTH CHECK FAILED";
+        healthPill.className = "health-pill fail";
+
+        rawEl.textContent =
+          JSON.stringify({ error: error && error.message || String(error) }, null, 2);
+
+      }
+
+    }
+
+    loadDiagnostics();
 
 
   </script>
